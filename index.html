@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Buat Video Pendek | Portofolio n8n</title>
+    <meta name="description" content="Form web untuk workflow content creation di n8n." />
+    <link rel="icon" href="data:," />
+    <script>
+      // Dijalankan sebelum CSS agar tema tidak berkedip saat halaman dimuat.
+      (function () {
+        var saved;
+        try { saved = localStorage.getItem("theme"); } catch (e) {}
+        var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = saved || (dark ? "dark" : "light");
+      })();
+    </script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main>
+      <h1 class="sr-only">Buat video pendek</h1>
+
+      <div class="workspace">
+        <form id="form" class="panel">
+          <div class="form-tools">
+            <button type="button" id="theme-toggle" class="btn btn-secondary">Mode gelap</button>
+          </div>
+
+          <div class="field">
+            <label for="topik">Topik</label>
+            <input id="topik" name="topik" type="text" required maxlength="120" autocomplete="off"
+              placeholder="Tulis topik video" />
+          </div>
+
+          <div class="field">
+            <label for="deskripsi">Deskripsi</label>
+            <textarea id="deskripsi" name="deskripsi" rows="5" required maxlength="1000"
+              placeholder="Jelaskan adegan, suasana, dan hal yang harus terlihat"></textarea>
+          </div>
+
+          <fieldset class="field" aria-describedby="limit-note">
+            <legend>Jumlah scene</legend>
+            <div class="choices">
+              <label class="choice"><input type="radio" name="scene" value="1" checked /><span>1 scene</span></label>
+              <label class="choice"><input type="radio" name="scene" value="2" disabled /><span>2 scene</span></label>
+              <label class="choice"><input type="radio" name="scene" value="3" disabled /><span>3 scene</span></label>
+              <label class="choice"><input type="radio" name="scene" value="4" disabled /><span>4 scene</span></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="field" aria-describedby="limit-note">
+            <legend>Durasi</legend>
+            <div class="choices">
+              <label class="choice"><input type="radio" name="durasi" value="3" /><span>3 detik</span></label>
+              <label class="choice"><input type="radio" name="durasi" value="5" checked /><span>5 detik</span></label>
+              <label class="choice"><input type="radio" name="durasi" value="10" disabled /><span>10 detik</span></label>
+              <label class="choice"><input type="radio" name="durasi" value="15" disabled /><span>15 detik</span></label>
+            </div>
+          </fieldset>
+
+          <p id="limit-note" class="hint">Versi portofolio dibatasi 1 scene dan durasi maksimal 5 detik.</p>
+
+          <button type="submit" id="submit" class="btn btn-primary">Buat video</button>
+        </form>
+
+        <section id="result" class="panel" aria-labelledby="result-title" hidden>
+          <div class="result-head">
+            <h2 id="result-title">Hasil</h2>
+            <p class="timecode">Scene 1 / <span id="timecode">00:05</span></p>
+          </div>
+
+          <div class="frame">
+            <p id="view-cancelled" class="frame-text" hidden>Penantian dibatalkan. Eksekusi yang sudah berjalan di n8n tidak ikut berhenti.</p>
+
+            <div id="view-loading" class="frame-text" hidden>
+              <p>Workflow n8n sedang memproses video.</p>
+              <p class="elapsed" id="elapsed">00:00</p>
+              <p class="hint">Jangan tutup halaman ini.</p>
+            </div>
+
+            <div id="view-error" class="frame-text" hidden>
+              <p class="error-title">Video gagal dibuat</p>
+              <p id="error-message"></p>
+            </div>
+
+            <video id="video" controls playsinline width="640" height="360" hidden></video>
+            <img id="image" alt="Hasil dari workflow n8n" width="640" height="360" hidden />
+          </div>
+
+          <p id="status" class="hint" role="status"></p>
+
+          <div id="actions-loading" class="actions" hidden>
+            <button type="button" id="cancel" class="btn btn-secondary">Batalkan</button>
+          </div>
+          <div id="actions-done" class="actions" hidden>
+            <a id="download" class="btn btn-primary">Unduh video</a>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <script src="config.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

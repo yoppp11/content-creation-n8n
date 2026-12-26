@@ -86,22 +86,8 @@ function fileName(topik, type) {
   return `${slug || "konten"}.${EXTENSIONS[type] || "mp4"}`;
 }
 
-function showResult({ blob, remoteUrl }, topik) {
+function showResult(blob, topik) {
   showView("done");
-
-  if (remoteUrl) {
-    // Server file menolak diambil lewat fetch (CORS), jadi file dibuka di tab baru.
-    video.src = remoteUrl;
-    video.hidden = false;
-    download.href = remoteUrl;
-    download.target = "_blank";
-    download.rel = "noopener";
-    download.removeAttribute("download");
-    download.textContent = "Buka file video";
-    statusText.textContent =
-      "Video selesai. File akan terbuka di tab baru, simpan dari sana.";
-    return;
-  }
 
   const isImage = blob.type.startsWith("image/");
   const media = isImage ? image : video;
@@ -112,7 +98,6 @@ function showResult({ blob, remoteUrl }, topik) {
 
   download.href = objectUrl;
   download.download = fileName(topik, blob.type);
-  download.removeAttribute("target");
   download.textContent = isImage ? "Unduh gambar" : "Unduh video";
 
   const size = (blob.size / 1024 / 1024).toLocaleString("id-ID", { maximumFractionDigits: 2 });
@@ -121,76 +106,87 @@ function showResult({ blob, remoteUrl }, topik) {
 
 // --- Komunikasi dengan n8n ---
 
-const URL_KEYS = ["videoUrl", "video_url", "downloadUrl", "download_url", "fileUrl", "url"];
-
-function findUrl(data) {
-  if (!data || typeof data !== "object") return null;
-  for (const key of URL_KEYS) {
-    if (typeof data[key] === "string" && /^https?:\/\//i.test(data[key])) return data[key];
-  }
-  for (const value of Object.values(data)) {
-    const found = findUrl(value);
-    if (found) return found;
-  }
-  return null;
-}
+/*
+  Video butuh beberapa menit, sementara Railway memutus request yang diam selama 5 menit.
+  Karena itu n8n langsung membalas jobId, lalu halaman ini mengecek statusnya berkala.
+*/
+const POLL_INTERVAL_MS = 10_000;
+const MAX_POLL_FAILURES = 6;
 
 function httpErrorMessage(status) {
   if (status === 404) {
-    return "Webhook tidak ditemukan (404). Aktifkan workflow di n8n dan pastikan node Webhook memakai metode POST.";
+    return "Webhook tidak ditemukan (404). Pastikan workflow di n8n sudah dipublish.";
   }
   if (status === 401 || status === 403) {
     return `Webhook menolak permintaan (${status}). Periksa pengaturan Authentication pada node Webhook.`;
   }
-  if (status === 502 || status === 504 || status === 524) {
-    return `Server memutus koneksi sebelum video selesai (${status}). Cek daftar Executions di n8n.`;
-  }
   return `n8n membalas error ${status}. Buka menu Executions di n8n untuk melihat node yang gagal.`;
 }
 
-async function readResult(response, signal) {
-  const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-
-  if (type.includes("json")) {
-    const data = await response.json().catch(() => {
-      throw new AppError("Balasan webhook bukan JSON yang valid.");
-    });
-    const url = findUrl(data);
-
-    if (!url) {
-      if (data && data.message === "Workflow was started") {
-        throw new AppError(
-          "Webhook langsung membalas sebelum video jadi. Ubah opsi Respond pada node Webhook menjadi Using 'Respond to Webhook' Node.",
-        );
-      }
-      throw new AppError("Workflow selesai, tetapi balasannya tidak berisi file atau URL video.");
-    }
-
-    try {
-      const file = await fetch(url, { signal });
-      if (!file.ok) return { remoteUrl: url };
-      return { blob: asMedia(await file.blob()) };
-    } catch (error) {
-      if (signal.aborted) throw error;
-      return { remoteUrl: url };
-    }
-  }
-
-  if (type.startsWith("text/")) {
-    throw new AppError("Webhook membalas teks, bukan file video. Periksa node Respond to Webhook.");
-  }
-
-  const blob = await response.blob();
-  if (!blob.size) {
-    throw new AppError("Webhook membalas kosong. Kirim file video lewat node Respond to Webhook.");
-  }
-  return { blob: asMedia(blob) };
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-/** n8n kadang mengirim video sebagai application/octet-stream, yang tidak bisa diputar browser. */
-function asMedia(blob) {
-  if (/^(video|image)\//.test(blob.type)) return blob;
-  return new Blob([blob], { type: "video/mp4" });
+async function startJob(payload, signal) {
+  const response = await fetch(config.webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) throw new AppError(httpErrorMessage(response.status));
+
+  const data = await response.json().catch(() => null);
+  if (!data?.jobId) throw new AppError("n8n tidak mengirim nomor job. Periksa node Balas Job ID.");
+  return data.jobId;
+}
+
+/** Satu kali cek: null kalau masih diproses, Blob kalau video sudah jadi. */
+async function checkJob(jobId, signal) {
+  const url = `${config.statusUrl}?jobId=${encodeURIComponent(jobId)}`;
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(`Status ${response.status}`);
+
+  if ((response.headers.get("content-type") || "").startsWith("video/")) {
+    return response.blob();
+  }
+
+  const { status } = await response.json();
+  if (status === "processing") return null;
+  if (status === "error") {
+    throw new AppError("Workflow gagal di salah satu node. Buka menu Executions di n8n.");
+  }
+  throw new AppError("Job tidak ditemukan di n8n.");
+}
+
+async function waitForVideo(jobId, signal) {
+  let failures = 0;
+  for (;;) {
+    await wait(POLL_INTERVAL_MS, signal);
+    try {
+      const blob = await checkJob(jobId, signal);
+      failures = 0;
+      if (blob) return blob;
+    } catch (error) {
+      // Gangguan jaringan sesaat tidak boleh membuang video yang sedang dibuat.
+      if (signal.aborted || error instanceof AppError) throw error;
+      failures += 1;
+      if (failures >= MAX_POLL_FAILURES) {
+        throw new AppError("Status video tidak bisa dicek. Cek koneksi dan daftar Executions di n8n.");
+      }
+    }
+  }
 }
 
 // --- Form ---
@@ -243,14 +239,9 @@ form.addEventListener("submit", async (event) => {
   $("result").scrollIntoView({ behavior, block: "nearest" });
 
   try {
-    const response = await fetch(config.webhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal,
-    });
-    if (!response.ok) throw new AppError(httpErrorMessage(response.status));
-    showResult(await readResult(response, signal), payload.topik);
+    const jobId = await startJob(payload, signal);
+    statusText.textContent = "n8n menerima permintaan. Status dicek setiap 10 detik.";
+    showResult(await waitForVideo(jobId, signal), payload.topik);
   } catch (error) {
     if (signal.reason === "cancel") {
       showView("cancelled");
